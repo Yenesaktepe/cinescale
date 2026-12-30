@@ -212,38 +212,64 @@ export default function App() {
     existingId?: string,
     opts?: { silent?: boolean }
   ): Promise<boolean> => {
+    setSaving(true);
     setSaveError(null);
     setAppError(null);
-    let currentUser = auth.currentUser;
-    if (!currentUser) {
-      if (opts?.silent) return false;
-      setSaving(true);
-      currentUser = await performSignIn();
-      setSaving(false);
-      if (!currentUser) return false;
-    }
+    try {
+      let currentUser = auth.currentUser;
+      if (!currentUser) {
+        if (opts?.silent) {
+          setSaving(false);
+          return false;
+        }
+        currentUser = await performSignIn();
+        if (!currentUser) {
+          setSaving(false);
+          return false;
+        }
+      }
 
-    const now = Date.now();
-    if (existingId) {
-      const ref = doc(db, 'entries', existingId);
-      const updatePayload: Record<string, unknown> = {
-        ...data,
-        updatedAt: now,
-      };
-      const optionalFields = [
-        'titleLogoUrl',
-        'posterUrl',
-        'releaseYear',
-        'genre',
-        'director',
-        'seasonsWatched',
-        'seasons',
-        'watchedAt',
-        'notes',
-      ] as const;
-      for (const key of optionalFields) {
-        if (!(key in data)) {
-          updatePayload[key] = deleteField();
+      const now = Date.now();
+      if (existingId) {
+        const ref = doc(db, 'entries', existingId);
+        const updatePayload: Record<string, unknown> = {
+          ...data,
+          updatedAt: now,
+        };
+        const optionalFields = [
+          'titleLogoUrl',
+          'posterUrl',
+          'releaseYear',
+          'genre',
+          'director',
+          'seasonsWatched',
+          'seasons',
+          'watchedAt',
+          'notes',
+        ] as const;
+        for (const key of optionalFields) {
+          if (!(key in data)) {
+            updatePayload[key] = deleteField();
+          }
+        }
+        try {
+          await updateDoc(ref, updatePayload);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `entries/${existingId}`);
+        }
+      } else {
+        const newRef = doc(collection(db, 'entries'));
+        const createPayload: MediaEntryPayload = {
+          ...data,
+          ownerId: currentUser.uid,
+          createdAt: now,
+          updatedAt: now,
+        };
+        try {
+          await setDoc(newRef, createPayload);
+          setSelectedEntryId(newRef.id);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, `entries/${newRef.id}`);
         }
       }
 
@@ -251,43 +277,22 @@ export default function App() {
         setIsSheetOpen(false);
         setEditingEntryId(null);
       }
-
-      void updateDoc(ref, updatePayload).catch((err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        setAppError(`Kaydedilemedi: ${msg}`);
-        try {
-          handleFirestoreError(err, OperationType.UPDATE, `entries/${existingId}`);
-        } catch {
-          // logged
-        }
-      });
       return true;
-    }
-
-    const newRef = doc(collection(db, 'entries'));
-    const createPayload: MediaEntryPayload = {
-      ...data,
-      ownerId: currentUser.uid,
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    setSelectedEntryId(newRef.id);
-    if (!opts?.silent) {
-      setIsSheetOpen(false);
-      setEditingEntryId(null);
-    }
-
-    void setDoc(newRef, createPayload).catch((err) => {
-      const msg = err instanceof Error ? err.message : String(err);
-      setAppError(`Kaydedilemedi: ${msg}`);
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      let detail = raw;
       try {
-        handleFirestoreError(err, OperationType.CREATE, `entries/${newRef.id}`);
+        const parsed = JSON.parse(raw) as { error?: string };
+        if (parsed.error) detail = parsed.error;
       } catch {
-        // logged
+        // plain string error
       }
-    });
-    return true;
+      setSaveError(`Kaydedilemedi: ${detail}`);
+      setAppError(`Kaydedilemedi: ${detail}`);
+      return false;
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleDeleteEntry = async (entry: MediaEntry) => {

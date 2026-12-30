@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "quaint-carving-q2l12",
+    "production": "quaint-carving-q2l12"
+  }
+}

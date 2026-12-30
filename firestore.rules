@@ -1,0 +1,133 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// Collection entries (ID: auto-generated) -> fields:
+//   ownerId: string (required, immutable, size 1..128, == request.auth.uid)
+//   title: string (required, size 1..160)
+//   titleLogoUrl: string (optional, https:// URL <= 500 chars OR compressed image data URI <= 180000 chars)
+//   mediaType: string (required, 'movie' | 'series')
+//   releaseYear: int (optional, 1888..2100)
+//   genre: string (optional, size <= 48)
+//   director: string (optional, size <= 100)
+//   seasonsWatched: string (optional, size <= 40)
+//   seasons: list (optional, series only, size <= 40)
+//   watchStatus: string (required, 'watched' | 'watching' | 'rewatched')
+//   watchedAt: string (optional, size <= 20, YYYY-MM-DD)
+//   score: number (required, 0..100)
+//   useCriteria: bool (required)
+//   criteria: map (optional, up to 10 numeric criteria keys each 0..100)
+//   notes: string (optional, size <= 2500)
+//   posterUrl: string (optional, https:// URL <= 500 chars OR compressed image data URI <= 180000 chars)
+//   accentColor: string (optional, size <= 16, hex color)
+//   isFavorite: bool (required)
+//   createdAt: int (required, immutable, > 0)
+//   updatedAt: int (required, > 0)
+//
+// Access Matrix:
+// Collection entries ->
+//   get, list: owner (isAuthenticated() && resource.data.ownerId == request.auth.uid)
+//   create: owner (isAuthenticated() && request.resource.data.ownerId == request.auth.uid && isValidEntry(request.resource.data))
+//   update: owner (isAuthenticated() && resource.data.ownerId == request.auth.uid && areImmutableFieldsUnchanged(['ownerId', 'createdAt']) && isValidEntry(request.resource.data))
+//   delete: owner (isAuthenticated() && resource.data.ownerId == request.auth.uid)
+// All other paths -> denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isScoreRange(v) {
+      return v is number && v >= 0 && v <= 100;
+    }
+
+    function isValidImage(p) {
+      return p is string
+        && ((p.size() >= 9 && p.size() <= 2048 && p[0:8] == 'https://')
+          || (p.size() >= 30 && p.size() <= 250000
+            && (p[0:22] == 'data:image/png;base64,'
+              || p[0:23] == 'data:image/jpeg;base64,'
+              || p[0:23] == 'data:image/webp;base64,')));
+    }
+
+    function isValidCriteria(c) {
+      return c is map
+        && c.keys().hasOnly([
+          'story', 'acting', 'direction', 'visuals', 'sound',
+          'pacing', 'atmosphere', 'characters', 'originality', 'rewatch'
+        ])
+        && (!('story' in c) || isScoreRange(c.story))
+        && (!('acting' in c) || isScoreRange(c.acting))
+        && (!('direction' in c) || isScoreRange(c.direction))
+        && (!('visuals' in c) || isScoreRange(c.visuals))
+        && (!('sound' in c) || isScoreRange(c.sound))
+        && (!('pacing' in c) || isScoreRange(c.pacing))
+        && (!('atmosphere' in c) || isScoreRange(c.atmosphere))
+        && (!('characters' in c) || isScoreRange(c.characters))
+        && (!('originality' in c) || isScoreRange(c.originality))
+        && (!('rewatch' in c) || isScoreRange(c.rewatch));
+    }
+
+    function isValidEntry(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'mediaType', 'watchStatus',
+          'score', 'useCriteria', 'isFavorite', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'titleLogoUrl', 'mediaType', 'releaseYear', 'genre',
+          'director', 'seasonsWatched', 'seasons', 'watchStatus', 'watchedAt',
+          'score', 'useCriteria', 'criteria', 'notes', 'posterUrl',
+          'accentColor', 'isFavorite', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.title is string
+        && data.title.size() >= 1 && data.title.size() <= 160
+        && data.mediaType is string
+        && data.mediaType in ['movie', 'series']
+        && data.watchStatus is string
+        && data.watchStatus in ['watched', 'watching', 'rewatched']
+        && isScoreRange(data.score)
+        && data.useCriteria is bool
+        && data.isFavorite is bool
+        && data.createdAt is int && data.createdAt > 0
+        && data.updatedAt is int && data.updatedAt > 0
+        && (!('titleLogoUrl' in data) || isValidImage(data.titleLogoUrl))
+        && (!('releaseYear' in data) || (data.releaseYear is int && data.releaseYear >= 1888 && data.releaseYear <= 2100))
+        && (!('genre' in data) || (data.genre is string && data.genre.size() <= 48))
+        && (!('director' in data) || (data.director is string && data.director.size() <= 100))
+        && (!('seasonsWatched' in data) || (data.seasonsWatched is string && data.seasonsWatched.size() <= 40))
+        && (!('seasons' in data) || (data.mediaType == 'series' && data.seasons is list && data.seasons.size() <= 40))
+        && (!('watchedAt' in data) || (data.watchedAt is string && data.watchedAt.size() <= 20 && data.watchedAt.matches('^\\d{4}-\\d{2}-\\d{2}$')))
+        && (!('criteria' in data) || isValidCriteria(data.criteria))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2500))
+        && (!('posterUrl' in data) || isValidImage(data.posterUrl))
+        && (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() <= 16 && data.accentColor.matches('^#[0-9a-fA-F]{3,8}$')));
+    }
+
+    match /entries/{entryId} {
+      allow get, list: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidEntry(request.resource.data);
+
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidEntry(request.resource.data);
+
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

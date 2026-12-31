@@ -287,8 +287,15 @@ export default function App() {
       } catch {
         // plain string error
       }
-      setSaveError(`Kaydedilemedi: ${detail}`);
-      setAppError(`Kaydedilemedi: ${detail}`);
+      const isQuota =
+        detail.toLowerCase().includes('quota') ||
+        detail.toLowerCase().includes('resource-exhausted') ||
+        detail.toLowerCase().includes('resource_exhausted');
+      const friendly = isQuota
+        ? 'Günlük ücretsiz yazım kotası doldu. Kota her gün otomatik sıfırlanır.'
+        : `Kaydedilemedi: ${detail}`;
+      setSaveError(friendly);
+      setAppError(friendly);
       return false;
     } finally {
       setSaving(false);

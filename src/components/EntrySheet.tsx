@@ -45,12 +45,12 @@ async function compressImage(
     reader.onerror = () => reject(new Error('Görsel okunamadı.'));
     reader.onload = () => {
       const rawDataUrl = String(reader.result);
-      // Keep original transparent PNG/WebP untouched if already within size limit
+      // Keep original transparent PNG/WebP untouched only if already very compact (<= 35 KB)
       if (
         opts.preserveAlpha &&
         (rawDataUrl.startsWith('data:image/png;base64,') ||
           rawDataUrl.startsWith('data:image/webp;base64,')) &&
-        rawDataUrl.length <= 175000
+        rawDataUrl.length <= 35000
       ) {
         resolve(rawDataUrl);
         return;
@@ -75,22 +75,22 @@ async function compressImage(
 
         let dataUrl: string;
         if (opts.preserveAlpha) {
-          dataUrl = canvas.toDataURL('image/png');
-          if (dataUrl.length > 175000) {
-            dataUrl = canvas.toDataURL('image/webp', 0.85);
+          dataUrl = canvas.toDataURL('image/webp', 0.72);
+          if (!dataUrl.startsWith('data:image/webp') || dataUrl.length > 48000) {
+            dataUrl = canvas.toDataURL('image/png');
           }
-          if (dataUrl.length > 175000) {
-            dataUrl = canvas.toDataURL('image/webp', 0.62);
+          if (dataUrl.length > 60000) {
+            dataUrl = canvas.toDataURL('image/webp', 0.55);
           }
         } else {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-          if (dataUrl.length > 175000) {
-            dataUrl = canvas.toDataURL('image/jpeg', 0.58);
+          dataUrl = canvas.toDataURL('image/jpeg', 0.62);
+          if (dataUrl.length > 45000) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.48);
           }
         }
 
-        if (dataUrl.length > 178000) {
-          reject(new Error('Görsel boyutu çok büyük.'));
+        if (dataUrl.length > 90000) {
+          reject(new Error('Görsel boyutu çok büyük. Daha küçük bir görsel seçin veya URL girin.'));
           return;
         }
         resolve(dataUrl);
@@ -127,9 +127,7 @@ export function EntrySheet({
   const [isFavorite, setIsFavorite] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const [autoSaveStatus, setAutoSaveStatus] = useState<'idle' | 'saved'>('idle');
   const hydratedIdRef = useRef<string | null>(null);
-  const lastSavedJsonRef = useRef<string>('');
   const posterInputRef = useRef<HTMLInputElement | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -201,14 +199,12 @@ export function EntrySheet({
   useEffect(() => {
     if (!isOpen) {
       hydratedIdRef.current = null;
-      setAutoSaveStatus('idle');
       return;
     }
     const targetKey = editingEntry ? editingEntry.id : '__new__';
     if (hydratedIdRef.current === targetKey) return;
     hydratedIdRef.current = targetKey;
     setFormError(null);
-    setAutoSaveStatus('idle');
 
     if (editingEntry) {
       setTitle(editingEntry.title);
@@ -231,7 +227,6 @@ export function EntrySheet({
       setPosterUrl(editingEntry.posterUrl || '');
       setAccentColor(editingEntry.accentColor || ACCENT_SWATCHES[0]);
       setIsFavorite(editingEntry.isFavorite);
-      lastSavedJsonRef.current = '__init__';
     } else {
       setTitle('');
       setTitleLogoUrl('');
@@ -249,67 +244,8 @@ export function EntrySheet({
       setPosterUrl('');
       setAccentColor(ACCENT_SWATCHES[Math.floor(Math.random() * ACCENT_SWATCHES.length)]);
       setIsFavorite(false);
-      lastSavedJsonRef.current = '';
     }
   }, [isOpen, editingEntry]);
-
-  // Debounced Auto-Save for existing entries
-  useEffect(() => {
-    if (!isOpen || !editingEntry) return;
-    const { payload } = buildPayload();
-    if (!payload) return;
-    const serialized = JSON.stringify(payload);
-
-    // Record initial baseline right after hydration without saving
-    if (lastSavedJsonRef.current === '__init__') {
-      lastSavedJsonRef.current = serialized;
-      return;
-    }
-    if (serialized === lastSavedJsonRef.current) return;
-
-    setAutoSaveStatus('idle');
-    const timer = window.setTimeout(async () => {
-      const ok = await onSave(payload, editingEntry.id, { silent: true });
-      if (ok) {
-        lastSavedJsonRef.current = serialized;
-        setAutoSaveStatus('saved');
-      }
-    }, 450);
-
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    isOpen,
-    editingEntry?.id,
-    title,
-    titleLogoUrl,
-    mediaType,
-    releaseYear,
-    genre,
-    director,
-    watchStatus,
-    watchedAt,
-    criteria,
-    seasons,
-    notes,
-    posterUrl,
-    accentColor,
-    isFavorite,
-  ]);
-
-  const handleCloseSheet = async () => {
-    if (editingEntry) {
-      const { payload } = buildPayload();
-      if (payload) {
-        const serialized = JSON.stringify(payload);
-        if (lastSavedJsonRef.current !== '__init__' && serialized !== lastSavedJsonRef.current) {
-          const ok = await onSave(payload, editingEntry.id, { silent: true });
-          if (ok) lastSavedJsonRef.current = serialized;
-        }
-      }
-    }
-    onClose();
-  };
 
   if (!isOpen) return null;
 
@@ -326,7 +262,7 @@ export function EntrySheet({
     if (!file) return;
     setFormError(null);
     try {
-      const dataUrl = await compressImage(file, { maxW: 380, maxH: 570, preserveAlpha: false });
+      const dataUrl = await compressImage(file, { maxW: 280, maxH: 420, preserveAlpha: false });
       setPosterUrl(dataUrl);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Poster yüklenemedi.');
@@ -339,7 +275,7 @@ export function EntrySheet({
     if (!file) return;
     setFormError(null);
     try {
-      const dataUrl = await compressImage(file, { maxW: 420, maxH: 160, preserveAlpha: true });
+      const dataUrl = await compressImage(file, { maxW: 320, maxH: 120, preserveAlpha: true });
       setTitleLogoUrl(dataUrl);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Başlık görseli yüklenemedi.');
@@ -410,7 +346,6 @@ export function EntrySheet({
       return;
     }
     setFormError(null);
-    lastSavedJsonRef.current = JSON.stringify(payload);
     await onSave(payload, editingEntry?.id, { silent: false });
   };
 
@@ -419,9 +354,9 @@ export function EntrySheet({
   const currentEditSeason = seasons.find((s) => s.number === activeSeasonNum) || seasons[0] || null;
 
   return (
-    <div className="sheet-backdrop" onClick={() => void handleCloseSheet()}>
+    <div className="sheet-backdrop" onClick={onClose}>
       <div className="bottom-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
-        <div className="sheet-handle-wrap" onClick={() => void handleCloseSheet()}>
+        <div className="sheet-handle-wrap" onClick={onClose}>
           <div className="sheet-handle" />
         </div>
 
@@ -440,7 +375,7 @@ export function EntrySheet({
             <button
               type="button"
               className="btn btn-secondary btn-icon"
-              onClick={() => void handleCloseSheet()}
+              onClick={onClose}
               aria-label="Kapat"
             >
               <X size={17} />
@@ -886,18 +821,11 @@ export function EntrySheet({
           </div>
 
           <div className="sheet-footer">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span style={{ fontSize: 13, fontWeight: 700, color: tier.color, fontVariantNumeric: 'tabular-nums' }}>
-                {formatScore(score)} / 100
-              </span>
-              {editingEntry && (
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  {saving ? 'Kaydediliyor...' : autoSaveStatus === 'saved' ? 'Kaydedildi' : ''}
-                </span>
-              )}
-            </div>
+            <span style={{ fontSize: 13, fontWeight: 700, color: tier.color, fontVariantNumeric: 'tabular-nums' }}>
+              {formatScore(score)} / 100
+            </span>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button type="button" className="btn btn-secondary" onClick={() => void handleCloseSheet()}>
+              <button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>
                 Kapat
               </button>
               <button type="submit" className="btn btn-primary" disabled={saving}>

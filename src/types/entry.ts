@@ -29,14 +29,12 @@ export interface SeasonEntry {
 
 export interface MediaEntry {
   id: string;
-  ownerId: string;
   title: string;
   titleLogoUrl?: string;
   mediaType: MediaType;
   releaseYear?: number;
   genre?: string;
   director?: string;
-  seasonsWatched?: string;
   seasons?: SeasonEntry[];
   watchStatus: WatchStatus;
   watchedAt?: string;
@@ -51,4 +49,4 @@ export interface MediaEntry {
   updatedAt: number;
 }
 
-export type MediaEntryPayload = Omit<MediaEntry, 'id'>;
+export type MediaEntryPayload = Omit<MediaEntry, 'id' | 'createdAt' | 'updatedAt'>;

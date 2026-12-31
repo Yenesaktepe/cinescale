@@ -1,34 +1,55 @@
-import { useState } from 'react';
-import { Sun, Moon, LogIn, LogOut } from 'lucide-react';
-import type { User } from 'firebase/auth';
+import { useRef, useState } from 'react';
+import { Sun, Moon, Download, Upload } from 'lucide-react';
 import type { MediaEntry } from '../types/entry';
 import { StatsView } from './StatsView';
 import { ScaleGuideView } from './ScaleGuideView';
 
 interface SettingsViewProps {
-  user: User | null;
-  authReady: boolean;
   theme: 'light' | 'dark';
   entries: MediaEntry[];
   onToggleTheme: (next: 'light' | 'dark') => void;
-  onSignIn: () => Promise<User | null>;
-  onSignOut: () => Promise<void>;
+  onImportEntries: (entries: MediaEntry[]) => Promise<void>;
   onSelectEntry: (entry: MediaEntry) => void;
 }
 
 type SettingsSection = 'general' | 'stats' | 'scale';
 
 export function SettingsView({
-  user,
-  authReady,
   theme,
   entries,
   onToggleTheme,
-  onSignIn,
-  onSignOut,
+  onImportEntries,
   onSelectEntry,
 }: SettingsViewProps) {
   const [section, setSection] = useState<SettingsSection>('general');
+  const [backupMsg, setBackupMsg] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleExport = () => {
+    const blob = new Blob([JSON.stringify(entries, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cinescale-yedek-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setBackupMsg('Yedek indirildi.');
+  };
+
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!Array.isArray(parsed)) throw new Error('Geçersiz dosya.');
+      await onImportEntries(parsed as MediaEntry[]);
+      setBackupMsg(`${parsed.length} kayıt yüklendi.`);
+    } catch {
+      setBackupMsg('Yedek dosyası okunamadı.');
+    }
+    e.target.value = '';
+  };
 
   return (
     <div>
@@ -85,30 +106,31 @@ export function SettingsView({
             </div>
           </div>
 
-          {/* Account Setting */}
+          {/* Local Backup Setting */}
           <div className="panel-card" style={{ marginBottom: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap' }}>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 15, fontWeight: 700 }}>Hesap</div>
-                {authReady && user && (
-                  <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
-                    {user.displayName ? `${user.displayName} • ` : ''}{user.email}
-                  </div>
-                )}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 15, fontWeight: 700 }}>Yedek</span>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="application/json"
+                  style={{ display: 'none' }}
+                  onChange={handleImport}
+                />
+                <button type="button" className="btn btn-secondary" onClick={handleExport}>
+                  <Download size={15} /> Dışa Aktar
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={() => fileInputRef.current?.click()}>
+                  <Upload size={15} /> İçe Aktar
+                </button>
               </div>
-
-              {authReady && (
-                user ? (
-                  <button type="button" className="btn btn-danger" onClick={onSignOut}>
-                    <LogOut size={15} /> Çıkış Yap
-                  </button>
-                ) : (
-                  <button type="button" className="btn btn-primary" onClick={onSignIn}>
-                    <LogIn size={15} /> Google ile Giriş Yap
-                  </button>
-                )
-              )}
             </div>
+            {backupMsg && (
+              <div style={{ marginTop: 10, fontSize: 13, color: 'var(--text-secondary)' }}>
+                {backupMsg}
+              </div>
+            )}
           </div>
         </div>
       )}

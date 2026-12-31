@@ -26,14 +26,8 @@ import {
 interface EntrySheetProps {
   isOpen: boolean;
   editingEntry: MediaEntry | null;
-  saving: boolean;
-  saveError?: string | null;
   onClose: () => void;
-  onSave: (
-    data: Omit<MediaEntryPayload, 'ownerId' | 'createdAt' | 'updatedAt'>,
-    existingId?: string,
-    opts?: { silent?: boolean }
-  ) => Promise<boolean>;
+  onSave: (data: MediaEntryPayload, existingId?: string) => Promise<void>;
 }
 
 async function compressImage(
@@ -45,12 +39,11 @@ async function compressImage(
     reader.onerror = () => reject(new Error('Görsel okunamadı.'));
     reader.onload = () => {
       const rawDataUrl = String(reader.result);
-      // Keep original transparent PNG/WebP untouched only if already very compact (<= 35 KB)
       if (
         opts.preserveAlpha &&
         (rawDataUrl.startsWith('data:image/png;base64,') ||
           rawDataUrl.startsWith('data:image/webp;base64,')) &&
-        rawDataUrl.length <= 35000
+        rawDataUrl.length <= 500000
       ) {
         resolve(rawDataUrl);
         return;
@@ -73,26 +66,9 @@ async function compressImage(
         ctx.clearRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
 
-        let dataUrl: string;
-        if (opts.preserveAlpha) {
-          dataUrl = canvas.toDataURL('image/webp', 0.72);
-          if (!dataUrl.startsWith('data:image/webp') || dataUrl.length > 48000) {
-            dataUrl = canvas.toDataURL('image/png');
-          }
-          if (dataUrl.length > 60000) {
-            dataUrl = canvas.toDataURL('image/webp', 0.55);
-          }
-        } else {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.62);
-          if (dataUrl.length > 45000) {
-            dataUrl = canvas.toDataURL('image/jpeg', 0.48);
-          }
-        }
-
-        if (dataUrl.length > 90000) {
-          reject(new Error('Görsel boyutu çok büyük. Daha küçük bir görsel seçin veya URL girin.'));
-          return;
-        }
+        const dataUrl = opts.preserveAlpha
+          ? canvas.toDataURL('image/png')
+          : canvas.toDataURL('image/jpeg', 0.85);
         resolve(dataUrl);
       };
       img.src = rawDataUrl;
@@ -104,8 +80,6 @@ async function compressImage(
 export function EntrySheet({
   isOpen,
   editingEntry,
-  saving,
-  saveError,
   onClose,
   onSave,
 }: EntrySheetProps) {
@@ -132,10 +106,10 @@ export function EntrySheet({
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   const isValidImageRef = (val: string) =>
-    /^https:\/\/.+/i.test(val) || /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(val);
+    /^https?:\/\/.+/i.test(val) || /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(val);
 
   const buildPayload = (): {
-    payload?: Omit<MediaEntryPayload, 'ownerId' | 'createdAt' | 'updatedAt'>;
+    payload?: MediaEntryPayload;
     error?: string;
   } => {
     const trimmedTitle = title.trim();
@@ -346,7 +320,7 @@ export function EntrySheet({
       return;
     }
     setFormError(null);
-    await onSave(payload, editingEntry?.id, { silent: false });
+    await onSave(payload, editingEntry?.id);
   };
 
   const isPosterData = posterUrl.startsWith('data:image/');
@@ -385,9 +359,9 @@ export function EntrySheet({
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1 }}>
           <div className="sheet-body">
-            {(formError || saveError) && (
+            {formError && (
               <div className="alert-banner" style={{ marginBottom: 0 }}>
-                {formError || saveError}
+                {formError}
               </div>
             )}
 
@@ -825,11 +799,11 @@ export function EntrySheet({
               {formatScore(score)} / 100
             </span>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>
+              <button type="button" className="btn btn-secondary" onClick={onClose}>
                 Kapat
               </button>
-              <button type="submit" className="btn btn-primary" disabled={saving}>
-                {saving ? 'Kaydediliyor...' : 'Kaydet'}
+              <button type="submit" className="btn btn-primary">
+                Kaydet
               </button>
             </div>
           </div>

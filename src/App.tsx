@@ -5,24 +5,9 @@ import {
   Heart,
   Film,
   Settings,
-  LogIn,
-  ExternalLink,
   SlidersHorizontal,
 } from 'lucide-react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import {
-  collection,
-  deleteDoc,
-  deleteField,
-  doc,
-  onSnapshot,
-  query,
-  setDoc,
-  updateDoc,
-  where,
-  type Unsubscribe,
-} from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
+import { loadEntries, putEntry, removeEntry, replaceAllEntries } from './lib/storage';
 import { formatScore, GENRES, getTierForScore, RATING_TIERS } from './lib/scale';
 import type { MediaEntry, MediaEntryPayload, MediaType } from './types/entry';
 import { EntrySheet } from './components/EntrySheet';
@@ -32,19 +17,16 @@ import { SettingsView } from './components/SettingsView';
 type NavTab = 'library' | 'favorites' | 'settings';
 type SortOption = 'score-desc' | 'score-asc' | 'recent' | 'title';
 
-function getStandaloneUrl(): string {
-  const url = new URL(window.location.href);
-  if (url.hostname === '127.0.0.1') {
-    url.hostname = 'localhost';
+function generateId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
   }
-  return url.toString();
+  return `entry_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
 export default function App() {
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
   const [entries, setEntries] = useState<MediaEntry[]>([]);
-  const [loadingEntries, setLoadingEntries] = useState(false);
+  const [loadingEntries, setLoadingEntries] = useState(true);
 
   const [activeTab, setActiveTab] = useState<NavTab>('library');
   const [mediaFilter, setMediaFilter] = useState<'all' | MediaType>('all');
@@ -59,25 +41,14 @@ export default function App() {
       const saved = window.localStorage.getItem('cinescale_theme');
       if (saved === 'dark' || saved === 'light') return saved;
     } catch {
-      // ignore storage errors
+      // ignore
     }
     return 'light';
   });
 
-  // Right-side inspector panel selection
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
-
-  // Bottom sheet for create / edit
   const [isSheetOpen, setIsSheetOpen] = useState(false);
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [showBrowserFallback, setShowBrowserFallback] = useState(false);
-  const [appError, setAppError] = useState<string | null>(null);
-
-  const isEmbedded = typeof window !== 'undefined' && window.self !== window.top;
 
   const selectedEntry = useMemo(
     () => (selectedEntryId ? entries.find((e) => e.id === selectedEntryId) || null : null),
@@ -105,100 +76,24 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    let unsubEntries: Unsubscribe | null = null;
-
-    const unsubAuth = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-
-      if (unsubEntries) {
-        unsubEntries();
-        unsubEntries = null;
-      }
-
-      if (!nextUser) {
-        setEntries([]);
-        setSelectedEntryId(null);
+    let mounted = true;
+    void loadEntries().then((items) => {
+      if (mounted) {
+        setEntries(items);
         setLoadingEntries(false);
-        return;
       }
-
-      setLoadingEntries(true);
-      setAppError(null);
-      const q = query(collection(db, 'entries'), where('ownerId', '==', nextUser.uid));
-      unsubEntries = onSnapshot(
-        q,
-        (snap) => {
-          const items: MediaEntry[] = snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<MediaEntry, 'id'>),
-          }));
-          setEntries(items);
-          setLoadingEntries(false);
-        },
-        (err) => {
-          setLoadingEntries(false);
-          setAppError('Kayıtlar yüklenemedi.');
-          try {
-            handleFirestoreError(err, OperationType.LIST, 'entries');
-          } catch {
-            // logged
-          }
-        }
-      );
     });
-
     return () => {
-      unsubAuth();
-      if (unsubEntries) unsubEntries();
+      mounted = false;
     };
   }, []);
 
-  const performSignIn = async (): Promise<User | null> => {
-    const standaloneUrl = new URL(window.location.href);
-    if (standaloneUrl.hostname === '127.0.0.1') {
-      standaloneUrl.hostname = 'localhost';
-      window.location.replace(standaloneUrl.toString());
-      return null;
-    }
-
-    setAuthError(null);
-    try {
-      const result = await signInWithPopup(auth, googleProvider);
-      setShowBrowserFallback(false);
-      return result.user;
-    } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/popup-closed-by-user' ||
-        code === 'auth/cancelled-popup-request' ||
-        code === 'auth/unauthorized-domain'
-      ) {
-        setShowBrowserFallback(true);
-        setAuthError('Giriş penceresi engellendi.');
-      } else {
-        setAuthError('Giriş başarısız.');
-      }
-      return null;
-    }
-  };
-
-  const handleSignOut = async () => {
-    await signOut(auth);
-    setIsSheetOpen(false);
-    setEditingEntryId(null);
-    setSelectedEntryId(null);
-  };
-
   const openNewSheet = () => {
-    setSaveError(null);
     setEditingEntryId(null);
     setIsSheetOpen(true);
   };
 
   const openEditSheet = (entry: MediaEntry) => {
-    setSaveError(null);
     setEditingEntryId(entry.id);
     setIsSheetOpen(true);
   };
@@ -207,131 +102,49 @@ export default function App() {
     setSelectedEntryId(entry.id);
   };
 
-  const handleSaveEntry = async (
-    data: Omit<MediaEntryPayload, 'ownerId' | 'createdAt' | 'updatedAt'>,
-    existingId?: string,
-    opts?: { silent?: boolean }
-  ): Promise<boolean> => {
-    setSaving(true);
-    setSaveError(null);
-    setAppError(null);
-    try {
-      let currentUser = auth.currentUser;
-      if (!currentUser) {
-        if (opts?.silent) {
-          setSaving(false);
-          return false;
-        }
-        currentUser = await performSignIn();
-        if (!currentUser) {
-          setSaving(false);
-          return false;
-        }
-      }
-
-      const now = Date.now();
-      if (existingId) {
-        const ref = doc(db, 'entries', existingId);
-        const updatePayload: Record<string, unknown> = {
-          ...data,
-          updatedAt: now,
-        };
-        const optionalFields = [
-          'titleLogoUrl',
-          'posterUrl',
-          'releaseYear',
-          'genre',
-          'director',
-          'seasonsWatched',
-          'seasons',
-          'watchedAt',
-          'notes',
-        ] as const;
-        for (const key of optionalFields) {
-          if (!(key in data)) {
-            updatePayload[key] = deleteField();
-          }
-        }
-        try {
-          await updateDoc(ref, updatePayload);
-        } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, `entries/${existingId}`);
-        }
-      } else {
-        const newRef = doc(collection(db, 'entries'));
-        const createPayload: MediaEntryPayload = {
-          ...data,
-          ownerId: currentUser.uid,
-          createdAt: now,
-          updatedAt: now,
-        };
-        try {
-          await setDoc(newRef, createPayload);
-          setSelectedEntryId(newRef.id);
-        } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, `entries/${newRef.id}`);
-        }
-      }
-
-      if (!opts?.silent) {
-        setIsSheetOpen(false);
-        setEditingEntryId(null);
-      }
-      return true;
-    } catch (err) {
-      const raw = err instanceof Error ? err.message : String(err);
-      let detail = raw;
-      try {
-        const parsed = JSON.parse(raw) as { error?: string };
-        if (parsed.error) detail = parsed.error;
-      } catch {
-        // plain string error
-      }
-      const isQuota =
-        detail.toLowerCase().includes('quota') ||
-        detail.toLowerCase().includes('resource-exhausted') ||
-        detail.toLowerCase().includes('resource_exhausted');
-      const friendly = isQuota
-        ? 'Günlük ücretsiz yazım kotası doldu. Kota her gün otomatik sıfırlanır.'
-        : `Kaydedilemedi: ${detail}`;
-      setSaveError(friendly);
-      setAppError(friendly);
-      return false;
-    } finally {
-      setSaving(false);
+  const handleSaveEntry = async (data: MediaEntryPayload, existingId?: string) => {
+    const now = Date.now();
+    if (existingId) {
+      const existing = entries.find((e) => e.id === existingId);
+      const updated: MediaEntry = {
+        ...data,
+        id: existingId,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      await putEntry(updated);
+      setEntries((prev) => prev.map((item) => (item.id === existingId ? updated : item)));
+    } else {
+      const created: MediaEntry = {
+        ...data,
+        id: generateId(),
+        createdAt: now,
+        updatedAt: now,
+      };
+      await putEntry(created);
+      setEntries((prev) => [created, ...prev]);
+      setSelectedEntryId(created.id);
     }
+    setIsSheetOpen(false);
+    setEditingEntryId(null);
   };
 
   const handleDeleteEntry = async (entry: MediaEntry) => {
-    try {
-      await deleteDoc(doc(db, 'entries', entry.id));
-      if (selectedEntryId === entry.id) setSelectedEntryId(null);
-      setIsSheetOpen(false);
-      setEditingEntryId(null);
-    } catch (err) {
-      setAppError('Silinemedi.');
-      try {
-        handleFirestoreError(err, OperationType.DELETE, `entries/${entry.id}`);
-      } catch {
-        // logged
-      }
-    }
+    await removeEntry(entry.id);
+    setEntries((prev) => prev.filter((item) => item.id !== entry.id));
+    if (selectedEntryId === entry.id) setSelectedEntryId(null);
+    setIsSheetOpen(false);
+    setEditingEntryId(null);
   };
 
   const handleToggleFavorite = async (entry: MediaEntry) => {
-    try {
-      await updateDoc(doc(db, 'entries', entry.id), {
-        isFavorite: !entry.isFavorite,
-        updatedAt: Date.now(),
-      });
-    } catch (err) {
-      setAppError('Güncellenemedi.');
-      try {
-        handleFirestoreError(err, OperationType.UPDATE, `entries/${entry.id}`);
-      } catch {
-        // logged
-      }
-    }
+    const updated: MediaEntry = {
+      ...entry,
+      isFavorite: !entry.isFavorite,
+      updatedAt: Date.now(),
+    };
+    await putEntry(updated);
+    setEntries((prev) => prev.map((item) => (item.id === entry.id ? updated : item)));
   };
 
   const handleToggleEpisodeWatched = async (entry: MediaEntry, seasonNum: number, epNum: number) => {
@@ -345,19 +158,13 @@ export default function App() {
             ),
           }
     );
-    try {
-      await updateDoc(doc(db, 'entries', entry.id), {
-        seasons: nextSeasons,
-        updatedAt: Date.now(),
-      });
-    } catch (err) {
-      setAppError('Bölüm güncellenemedi.');
-      try {
-        handleFirestoreError(err, OperationType.UPDATE, `entries/${entry.id}`);
-      } catch {
-        // logged
-      }
-    }
+    const updated: MediaEntry = {
+      ...entry,
+      seasons: nextSeasons,
+      updatedAt: Date.now(),
+    };
+    await putEntry(updated);
+    setEntries((prev) => prev.map((item) => (item.id === entry.id ? updated : item)));
   };
 
   const handleRateEpisode = async (
@@ -373,29 +180,30 @@ export default function App() {
             ...s,
             episodes: s.episodes.map((ep) => {
               if (ep.number !== epNum) return ep;
-              const updated = { ...ep };
+              const copy = { ...ep };
               if (typeof score === 'number' && !Number.isNaN(score)) {
-                updated.score = score;
+                copy.score = score;
               } else {
-                delete updated.score;
+                delete copy.score;
               }
-              return updated;
+              return copy;
             }),
           }
     );
-    try {
-      await updateDoc(doc(db, 'entries', entry.id), {
-        seasons: nextSeasons,
-        updatedAt: Date.now(),
-      });
-    } catch (err) {
-      setAppError('Bölüm puanı kaydedilemedi.');
-      try {
-        handleFirestoreError(err, OperationType.UPDATE, `entries/${entry.id}`);
-      } catch {
-        // logged
-      }
-    }
+    const updated: MediaEntry = {
+      ...entry,
+      seasons: nextSeasons,
+      updatedAt: Date.now(),
+    };
+    await putEntry(updated);
+    setEntries((prev) => prev.map((item) => (item.id === entry.id ? updated : item)));
+  };
+
+  const handleImportEntries = async (imported: MediaEntry[]) => {
+    const valid = imported.filter((item) => item && typeof item.title === 'string' && typeof item.id === 'string');
+    await replaceAllEntries(valid);
+    setEntries(valid);
+    setSelectedEntryId(null);
   };
 
   const filteredEntries = useMemo(() => {
@@ -629,7 +437,6 @@ export default function App() {
         <div className="workspace-split">
           <div className="workspace-surface">
             <main className="workspace">
-              {/* Mobile Watching Strip */}
               {watchingEntries.length > 0 && activeTab !== 'settings' && (
                 <div className="mobile-watching-strip">
                   {watchingEntries.map((item) => (
@@ -647,35 +454,8 @@ export default function App() {
                 </div>
               )}
 
-              {authError && (
-                <div className="alert-banner" role="alert">
-                  <span>{authError}</span>
-                  {(showBrowserFallback || isEmbedded) && (
-                    <a
-                      href={getStandaloneUrl()}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn btn-primary"
-                      style={{ height: 32, fontSize: 12.5, textDecoration: 'none' }}
-                    >
-                      <ExternalLink size={14} /> Tarayıcıda Aç
-                    </a>
-                  )}
-                </div>
-              )}
-
-              {appError && (
-                <div className="alert-banner" role="alert">
-                  <span>{appError}</span>
-                  <button type="button" className="btn btn-ghost" style={{ height: 28 }} onClick={() => setAppError(null)}>
-                    Kapat
-                  </button>
-                </div>
-              )}
-
               {(activeTab === 'library' || activeTab === 'favorites') && (
                 <>
-
                   {loadingEntries ? (
                     <div className="empty-state">
                       <span style={{ color: 'var(--text-secondary)', fontSize: 14 }}>Yükleniyor...</span>
@@ -685,14 +465,8 @@ export default function App() {
                       <button type="button" className="btn btn-primary" onClick={openNewSheet}>
                         <Plus size={16} /> İlk Kaydı Ekle
                       </button>
-                      {authReady && !user && (
-                        <button type="button" className="btn btn-secondary" onClick={performSignIn}>
-                          <LogIn size={15} /> Google ile Giriş Yap
-                        </button>
-                      )}
                     </div>
                   ) : (
-                    /* Poster-Only Home Grid */
                     <div className="poster-grid">
                       {filteredEntries.map((entry) => {
                         const tier = getTierForScore(entry.score);
@@ -739,20 +513,16 @@ export default function App() {
 
               {activeTab === 'settings' && (
                 <SettingsView
-                  user={user}
-                  authReady={authReady}
                   theme={theme}
                   entries={entries}
                   onToggleTheme={setTheme}
-                  onSignIn={performSignIn}
-                  onSignOut={handleSignOut}
+                  onImportEntries={handleImportEntries}
                   onSelectEntry={openRightPanel}
                 />
               )}
             </main>
           </div>
 
-          {/* Right-Side Inspector Detail Panel */}
           {selectedEntry && (
             <EntryRightPanel
               entry={selectedEntry}
@@ -797,12 +567,9 @@ export default function App() {
       <EntrySheet
         isOpen={isSheetOpen}
         editingEntry={editingEntry}
-        saving={saving}
-        saveError={saveError}
         onClose={() => {
           setIsSheetOpen(false);
           setEditingEntryId(null);
-          setSaveError(null);
         }}
         onSave={handleSaveEntry}
       />
